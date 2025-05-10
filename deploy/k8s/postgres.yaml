@@ -1,0 +1,99 @@
+# EN-US: Single Postgres instance with an encrypted gp3 EBS volume. The password comes from the
+# shortener-db Secret, created by hand (see README) so it never goes into Git.
+# PT-BR: Uma instância de Postgres com volume EBS gp3 criptografado. A senha vem do Secret
+# shortener-db, criado à mão (veja o README) para nunca ir para o Git.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector:
+    app: postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      # EN-US: Time for Postgres to finish a clean shutdown (checkpoint) when the node drains.
+      # PT-BR: Tempo para o Postgres encerrar de forma limpa (checkpoint) quando o node é drenado.
+      terminationGracePeriodSeconds: 60
+      # EN-US: UID/GID 70 is the postgres user of the alpine image; fsGroup lets it write the volume.
+      # PT-BR: UID/GID 70 é o usuário postgres da imagem alpine; o fsGroup deixa ele gravar no volume.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:17.12-alpine
+          ports:
+            - name: postgres
+              containerPort: 5432
+          # EN-US: PGDATA in a subdirectory: the volume root has a lost+found that initdb rejects.
+          # PT-BR: PGDATA num subdiretório: a raiz do volume tem um lost+found que o initdb recusa.
+          env:
+            - name: POSTGRES_USER
+              value: shortener
+            - name: POSTGRES_DB
+              value: shortener
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: shortener-db
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          # EN-US: Ready only when it accepts connections; restarted only after a long failure.
+          # PT-BR: Pronto só quando aceita conexões; reiniciado só depois de uma falha longa.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "shortener", "-d", "shortener"]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "shortener", "-d", "shortener"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  # EN-US: The volume outlives the pod: data survives restarts and the nightly shutdown.
+  # PT-BR: O volume sobrevive ao pod: os dados resistem a reinícios e ao desligamento noturno.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: gp3
+        resources:
+          requests:
+            storage: 5Gi

@@ -1,0 +1,125 @@
+# EN-US: The app as an Argo Rollout (instead of a Deployment) with a canary strategy. Each new
+# image goes 10% -> smoke test -> 30% -> 60% -> 100%, pausing between steps. A failed smoke test
+# aborts the rollout and sends all traffic back to the stable version.
+# PT-BR: A aplicação como Argo Rollout (no lugar de um Deployment) com estratégia canary. Cada
+# imagem nova passa por 10% -> smoke test -> 30% -> 60% -> 100%, com pausas entre as etapas.
+# Se o smoke test falhar, o rollout é abortado e todo o tráfego volta para a versão estável.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: shortener
+spec:
+  # EN-US: No replicas here: the HPA owns the replica count.
+  # PT-BR: Sem replicas aqui: quem define a quantidade de réplicas é o HPA.
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app: shortener
+  strategy:
+    canary:
+      stableService: shortener-stable
+      canaryService: shortener-canary
+      # EN-US: Traffic split by weight on the HTTPRoute (Gateway API plugin), not by pod count.
+      # PT-BR: Divisão de tráfego por peso no HTTPRoute (plugin de Gateway API), não por número de pods.
+      trafficRouting:
+        plugins:
+          argoproj-labs/gatewayAPI:
+            httpRoute: shortener
+            namespace: shortener
+      # EN-US: Steps. Promote by hand at any time with: kubectl argo rollouts promote shortener -n shortener
+      # PT-BR: Etapas. Promova à mão a qualquer momento com: kubectl argo rollouts promote shortener -n shortener
+      steps:
+        - setWeight: 10
+        - analysis:
+            templates:
+              - templateName: smoke-test
+        - pause: { duration: 2m }
+        - setWeight: 30
+        - pause: { duration: 2m }
+        - setWeight: 60
+        - pause: { duration: 2m }
+  template:
+    metadata:
+      labels:
+        app: shortener
+    spec:
+      # EN-US: preStop (10 s) + graceful shutdown in the app (up to 20 s) fit in 40 s.
+      # PT-BR: preStop (10 s) + desligamento gracioso na aplicação (até 20 s) cabem em 40 s.
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      # EN-US: Spread replicas across zones and nodes when possible.
+      # PT-BR: Espalha as réplicas entre zonas e nodes quando possível.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: shortener
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app: shortener
+      containers:
+        - name: shortener
+          image: shortener
+          ports:
+            - name: http
+              containerPort: 8080
+          # EN-US: pgx reads the standard libpq variables (PGHOST, PGUSER...).
+          # PT-BR: O pgx lê as variáveis padrão do libpq (PGHOST, PGUSER...).
+          env:
+            - name: PGHOST
+              value: postgres
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: shortener
+            - name: PGDATABASE
+              value: shortener
+            - name: PGSSLMODE
+              value: disable
+            - name: PGCONNECT_TIMEOUT
+              value: "5"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: shortener-db
+                  key: password
+          # EN-US: Readiness checks the database; liveness only checks the process.
+          # PT-BR: A readiness verifica o banco; a liveness só verifica o processo.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            failureThreshold: 3
+          # EN-US: Gives Traefik time to drop the pod before it stops accepting requests.
+          # PT-BR: Dá tempo ao Traefik de tirar o pod antes de ele parar de aceitar requisições.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]

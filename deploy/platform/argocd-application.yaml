@@ -1,0 +1,36 @@
+# EN-US: Argo CD Application: keeps the cluster in sync with deploy/k8s on the main branch. The
+# pipeline only commits a new image tag there; Argo CD applies it and Argo Rollouts runs the canary.
+# PT-BR: Application do Argo CD: mantém o cluster igual ao deploy/k8s da branch main. A pipeline
+# só faz commit de uma tag de imagem nova ali; o Argo CD aplica e o Argo Rollouts conduz o canary.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: url-shortener
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/lucas-siqueira-chagas/url-shortener.git
+    targetRevision: main
+    path: deploy/k8s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: shortener
+  # EN-US: Automatic sync; prune deletes what left Git; selfHeal undoes manual changes.
+  # PT-BR: Sincronização automática; prune apaga o que saiu do Git; selfHeal desfaz mudanças manuais.
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - RespectIgnoreDifferences=true
+  # EN-US: Argo Rollouts owns the HTTPRoute weights during a canary; without this, Argo CD would
+  # reset them to 100/0 and break the traffic split.
+  # PT-BR: Durante o canary os pesos do HTTPRoute são do Argo Rollouts; sem isso, o Argo CD
+  # voltaria para 100/0 e quebraria a divisão de tráfego.
+  ignoreDifferences:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      jqPathExpressions:
+        - .spec.rules[].backendRefs[].weight

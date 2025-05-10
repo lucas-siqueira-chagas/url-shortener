@@ -1,0 +1,145 @@
+# EN-US: CI/CD pipeline. Pull requests: tests and image build. Push to main: tests, image push to
+# ECR and a commit with the new tag in deploy/k8s. Argo CD (inside the cluster) applies that commit
+# and Argo Rollouts runs the canary. The pipeline never talks to the Kubernetes API, whose public
+# endpoint only accepts the admin CIDRs.
+# PT-BR: Pipeline de CI/CD. Pull requests: testes e build da imagem. Push na main: testes, envio da
+# imagem ao ECR e um commit com a tag nova em deploy/k8s. O Argo CD (dentro do cluster) aplica esse
+# commit e o Argo Rollouts conduz o canary. A pipeline nunca fala com a API do Kubernetes, cujo
+# endpoint público só aceita os CIDRs administrativos.
+name: pipeline
+
+# EN-US: Changes only to manifests, infra or docs do not rebuild the image; Argo CD syncs
+# manifest changes by itself.
+# PT-BR: Mudanças só em manifests, infra ou documentação não geram imagem nova; o Argo CD
+# sincroniza mudanças nos manifests sozinho.
+on:
+  pull_request:
+    paths-ignore: ["deploy/**", "infra/**", "**.md"]
+  push:
+    branches: [main]
+    paths-ignore: ["deploy/**", "infra/**", "**.md"]
+
+# EN-US: Least privilege by default; the release job asks for more.
+# PT-BR: Privilégio mínimo por padrão; o job de release pede o que precisa a mais.
+permissions:
+  contents: read
+
+env:
+  ECR_REPOSITORY: url-shortener
+
+jobs:
+  # EN-US: Format, vet and tests, including the Postgres integration test.
+  # PT-BR: Formatação, vet e testes, incluindo o teste de integração com Postgres.
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: shortener
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/shortener?sslmode=disable
+        run: go test -race -count=1 ./...
+
+  # EN-US: Pull requests only: checks that the image builds, without pushing it.
+  # PT-BR: Só em pull requests: confere se a imagem compila, sem enviar.
+  build:
+    if: github.event_name == 'pull_request'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          build-args: VERSION=pr-${{ github.event.pull_request.number }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # EN-US: Push to main: image to ECR, then the new tag committed to deploy/k8s. Skipped until
+  # the AWS_ROLE_ARN repository variable exists (see README, setup step 2).
+  # PT-BR: Push na main: imagem no ECR e, depois, a tag nova gravada em deploy/k8s. Fica pulado
+  # até a variável AWS_ROLE_ARN existir no repositório (veja o README, passo 2 da instalação).
+  release:
+    if: github.event_name == 'push' && vars.AWS_ROLE_ARN != ''
+    needs: test
+    runs-on: ubuntu-latest
+    # EN-US: One release at a time, in commit order.
+    # PT-BR: Um release por vez, na ordem dos commits.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    # EN-US: id-token for the AWS OIDC login; contents to push the manifest commit.
+    # PT-BR: id-token para o login OIDC na AWS; contents para enviar o commit do manifest.
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      # EN-US: Image tag = short commit hash, also shown by the app at /version.
+      # PT-BR: Tag da imagem = hash curto do commit, também mostrado pela aplicação em /version.
+      - name: Image tag
+        id: tag
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      # EN-US: Temporary AWS credentials from the role created by infra/ (repository variables).
+      # PT-BR: Credenciais temporárias da AWS pela role criada no infra/ (variáveis do repositório).
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ steps.tag.outputs.tag }}
+          build-args: VERSION=${{ steps.tag.outputs.tag }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # EN-US: GitOps step: writes the new image into kustomization.yaml and pushes to main.
+      # Commits made with GITHUB_TOKEN do not start another workflow run.
+      # PT-BR: Etapa GitOps: grava a imagem nova no kustomization.yaml e envia para a main.
+      # Commits feitos com o GITHUB_TOKEN não disparam outra execução da pipeline.
+      - name: Update deploy/k8s image
+        env:
+          IMAGE_NAME: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          yq -i '(.images[] | select(.name == "shortener")) |= (.newName = strenv(IMAGE_NAME) | .newTag = strenv(IMAGE_TAG))' deploy/k8s/kustomization.yaml
+          git diff --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: shortener ${IMAGE_TAG}"
+          git pull --rebase origin main
+          git push origin HEAD:main

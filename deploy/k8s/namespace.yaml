@@ -1,0 +1,6 @@
+# EN-US: Namespace for the app and its database.
+# PT-BR: Namespace da aplicação e do banco.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shortener

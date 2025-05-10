@@ -1,0 +1,8 @@
+# EN-US: Copy to terraform.tfvars and use the region and cluster_name of the EKS project.
+# PT-BR: Copie para terraform.tfvars e use a região e o cluster_name do projeto EKS.
+region       = "us-east-1"
+cluster_name = "k8s-dev"
+
+# EN-US: Set false if the account already has the GitHub OIDC provider.
+# PT-BR: Use false se a conta já tiver o provider OIDC do GitHub.
+create_github_oidc_provider = true

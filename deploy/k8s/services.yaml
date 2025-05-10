@@ -1,0 +1,27 @@
+# EN-US: Two services for the canary. Argo Rollouts points the stable one at the current version
+# and the canary one at the new version (it adds a pod-template-hash to each selector).
+# PT-BR: Dois services para o canary. O Argo Rollouts aponta o stable para a versão atual e o
+# canary para a versão nova (ele adiciona um pod-template-hash a cada seletor).
+apiVersion: v1
+kind: Service
+metadata:
+  name: shortener-stable
+spec:
+  selector:
+    app: shortener
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shortener-canary
+spec:
+  selector:
+    app: shortener
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

@@ -1,0 +1,8 @@
+# EN-US: Only the Go sources go into the build context.
+# PT-BR: Só os fontes Go entram no contexto do build.
+.git
+.github
+deploy
+infra
+*.md
+Dockerfile

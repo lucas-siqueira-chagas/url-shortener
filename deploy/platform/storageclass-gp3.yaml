@@ -1,0 +1,15 @@
+# EN-US: Encrypted gp3 volumes through the EBS CSI driver (installed by infra/). The volume is
+# created only when the pod is scheduled, in the same zone as the node.
+# PT-BR: Volumes gp3 criptografados pelo driver EBS CSI (instalado pelo infra/). O volume só é
+# criado quando o pod é agendado, na mesma zona do node.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+reclaimPolicy: Delete

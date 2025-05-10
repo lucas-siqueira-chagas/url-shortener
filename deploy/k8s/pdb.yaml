@@ -1,0 +1,11 @@
+# EN-US: Node drains (Karpenter consolidation, nightly shutdown) remove one app pod at a time.
+# PT-BR: Drenagens de node (consolidação do Karpenter, desligamento noturno) tiram um pod da aplicação por vez.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: shortener
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: shortener

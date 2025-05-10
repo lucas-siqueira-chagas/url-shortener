@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!-- EN-US: Single page: shorten form, result and click ranking. Served by GET /. -->
+<!-- PT-BR: Página única: formulário, resultado e ranking de cliques. Servida por GET /. -->
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Encurtador de links</title>
+  <!-- EN-US: Minimal styles, light and dark. -->
+  <!-- PT-BR: Estilos mínimos, claro e escuro. -->
+  <style>
+    :root { color-scheme: light dark; --accent: #2563eb; --muted: #6b7280; --line: #d1d5db; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; max-width: 44rem; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; }
+    h1 { margin-bottom: .25rem; }
+    p.lead { color: var(--muted); margin-top: 0; }
+    form { display: flex; gap: .5rem; margin: 1.5rem 0 .75rem; }
+    input { flex: 1; padding: .6rem .75rem; border: 1px solid var(--line); border-radius: .375rem; font: inherit; }
+    button { padding: .6rem 1rem; border: 0; border-radius: .375rem; background: var(--accent); color: #fff; font: inherit; cursor: pointer; }
+    #result { min-height: 1.5rem; }
+    #result.error { color: #dc2626; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; }
+    th, td { text-align: left; padding: .45rem .25rem; border-bottom: 1px solid var(--line); }
+    td.url { max-width: 20rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    td.num, th.num { text-align: right; }
+    footer { margin-top: 2.5rem; color: var(--muted); font-size: .85rem; }
+  </style>
+</head>
+<body>
+  <h1>Encurtador de links</h1>
+  <p class="lead">Cole um endereço, receba um link curto e acompanhe quantas vezes ele foi aberto.</p>
+
+  <form id="form">
+    <input id="url" type="url" placeholder="https://exemplo.com/um/endereco/bem/longo" required>
+    <button type="submit">Encurtar</button>
+  </form>
+  <div id="result" aria-live="polite"></div>
+
+  <h2>Mais acessados</h2>
+  <table>
+    <thead><tr><th>Link curto</th><th>Destino</th><th class="num">Cliques</th></tr></thead>
+    <tbody id="top"></tbody>
+  </table>
+
+  <footer>Versão <code>{{.Version}}</code></footer>
+
+  <!-- EN-US: Talks to the JSON API. Text goes through textContent, never innerHTML. -->
+  <!-- PT-BR: Conversa com a API JSON. Os textos passam por textContent, nunca innerHTML. -->
+  <script>
+    const form = document.getElementById("form");
+    const input = document.getElementById("url");
+    const result = document.getElementById("result");
+    const top = document.getElementById("top");
+
+    function link(href, text) {
+      const a = document.createElement("a");
+      a.href = href;
+      a.textContent = text;
+      return a;
+    }
+
+    async function loadTop() {
+      const response = await fetch("/api/links?limit=10");
+      if (!response.ok) return;
+      const { links } = await response.json();
+      top.replaceChildren(...links.map((item) => {
+        const row = document.createElement("tr");
+        const shortCell = document.createElement("td");
+        shortCell.append(link("/r/" + item.code, item.code));
+        const urlCell = document.createElement("td");
+        urlCell.className = "url";
+        urlCell.title = item.url;
+        urlCell.textContent = item.url;
+        const clicksCell = document.createElement("td");
+        clicksCell.className = "num";
+        clicksCell.textContent = item.clicks;
+        row.append(shortCell, urlCell, clicksCell);
+        return row;
+      }));
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      result.className = "";
+      result.textContent = "Encurtando...";
+      const response = await fetch("/api/links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: input.value }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        result.className = "error";
+        result.textContent = body.error || "Não foi possível encurtar.";
+        return;
+      }
+      result.replaceChildren("Link curto: ", link(body.short_url, body.short_url));
+      input.value = "";
+      loadTop();
+    });
+
+    loadTop();
+  </script>
+</body>
+</html>

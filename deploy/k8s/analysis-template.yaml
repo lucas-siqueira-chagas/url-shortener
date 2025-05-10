@@ -1,0 +1,66 @@
+# EN-US: Smoke test run against the canary pods only (shortener-canary service): readiness,
+# create a link, follow the redirect and check the click count. Any failure aborts the rollout.
+# The test links stay in the database, pointing at https://example.com/smoke-test.
+# PT-BR: Smoke test executado só contra os pods do canary (service shortener-canary): readiness,
+# criar um link, seguir o redirecionamento e conferir o contador de cliques. Qualquer falha aborta
+# o rollout. Os links de teste ficam no banco, apontando para https://example.com/smoke-test.
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: smoke-test
+spec:
+  metrics:
+    - name: smoke-test
+      provider:
+        job:
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: 120
+            template:
+              spec:
+                restartPolicy: Never
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 100
+                  seccompProfile:
+                    type: RuntimeDefault
+                containers:
+                  - name: smoke-test
+                    image: curlimages/curl:8.23.0
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities:
+                        drop: ["ALL"]
+                    resources:
+                      requests:
+                        cpu: 10m
+                        memory: 16Mi
+                      limits:
+                        memory: 32Mi
+                    command: ["sh", "-c"]
+                    args:
+                      - |
+                        set -eu
+                        base=http://shortener-canary
+
+                        # EN-US: Canary ready and connected to the database.
+                        # PT-BR: Canary pronto e conectado ao banco.
+                        curl -fsS --retry 10 --retry-all-errors --retry-delay 3 "$base/readyz"
+                        echo
+
+                        # EN-US: Create a link and read the code from the JSON answer.
+                        # PT-BR: Cria um link e lê o código da resposta JSON.
+                        body=$(curl -fsS -X POST "$base/api/links" \
+                          -H 'Content-Type: application/json' \
+                          -d '{"url":"https://example.com/smoke-test"}')
+                        code=$(echo "$body" | sed -n 's/.*"code":"\([^"]*\)".*/\1/p')
+                        test -n "$code" || { echo "no code in: $body"; exit 1; }
+
+                        # EN-US: The redirect must point at the saved URL and count one click.
+                        # PT-BR: O redirecionamento precisa apontar para a URL salva e contar um clique.
+                        location=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$base/r/$code")
+                        test "$location" = "https://example.com/smoke-test" || { echo "bad redirect: $location"; exit 1; }
+                        curl -fsS "$base/api/links/$code" | grep -q '"clicks":1' || { echo "click not counted"; exit 1; }
+
+                        echo "smoke test ok (code $code)"
