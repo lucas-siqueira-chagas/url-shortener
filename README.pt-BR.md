@@ -3,8 +3,8 @@
 [English](README.md) | **Português**
 
 Encurtador de links em Go, com Postgres, publicado no cluster EKS do projeto
-[kubernetesAwsTerraform](../kubernetesAwsTerraform) por GitOps (Argo CD) com deploy canary
-(Argo Rollouts).
+[kubernetes-aws-opentofu](https://github.com/lucas-siqueira-chagas/kubernetes-aws-opentofu) com deploy canary (Argo Rollouts). A pipeline usa os workflows
+reutilizáveis e o chart genérico do [go-app-pipelines](https://github.com/lucas-siqueira-chagas/go-app-pipelines).
 
 A aplicação recebe uma URL, devolve um link curto e conta quantas vezes ele foi aberto. Uma
 página web mostra o formulário e o ranking dos links mais acessados.
@@ -12,22 +12,24 @@ página web mostra o formulário e o ranking dos links mais acessados.
 ## Arquitetura
 
 ```
-GitHub Actions ──(imagem)──▶ ECR
+GitHub Actions (go-app-pipelines) ──(imagem :<sha>)──▶ ECR
       │
-      └──(commit da tag nova em deploy/k8s)──▶ GitHub ◀──(sincroniza)── Argo CD
-                                                                         │
-Internet ─▶ ALB ─▶ Traefik (Gateway) ─▶ HTTPRoute ─┬─▶ shortener-stable ─┤ Rollout
+      └──(helm upgrade + canary, IP do runner liberado na API só durante o job)──▶ EKS
+                                                                                  │
+Internet ─▶ ALB ─▶ Traefik (Gateway) ─▶ HTTPRoute ─┬─▶ shortener-stable ─┐ Rollout
                                                    └─▶ shortener-canary ─┘ (Argo Rollouts)
                                                                          │
                                                               Postgres (StatefulSet + EBS gp3)
 ```
 
-- **Por que GitOps:** o endpoint público da API do cluster só aceita os `admin_cidrs`, então o
-  GitHub Actions não consegue fazer `kubectl apply`. A pipeline só envia a imagem e faz um commit
-  com a tag nova. O Argo CD, de dentro do cluster, aplica a mudança.
+- **Deploy:** a pipeline roda num runner hospedado pelo GitHub. Ela libera o IP do próprio runner
+  no endpoint público do cluster, aplica o `deploy/manifests` e o chart go-app com o
+  `deploy/values.yaml` e acompanha o canary até o fim. Depois, remove o IP. Os detalhes estão no
+  go-app-pipelines.
 - **Canary:** o Argo Rollouts muda os pesos do HTTPRoute (plugin de Gateway API). A versão nova
   recebe 10% do tráfego e passa por um smoke test. Depois vai para 30%, 60% e 100%, com pausas
-  de 2 minutos. Se o smoke test falhar, o rollout é abortado e todo o tráfego volta para a versão estável.
+  de 2 minutos. Se o smoke test falhar, o rollout é abortado, todo o tráfego volta para a versão
+  estável e a pipeline falha.
 
 ## API
 
@@ -50,10 +52,10 @@ Toda resposta traz o header `X-App-Version`, útil para ver o canary dividindo o
 cmd/shortener/          ponto de entrada (configuração, servidor HTTP, desligamento gracioso)
 internal/shortener/     handlers, armazenamento (Postgres e memória), página web e testes
 Dockerfile              imagem distroless, não-root
-deploy/k8s/             o que o Argo CD sincroniza: Postgres, Rollout, services, HTTPRoute, HPA, PDB
-deploy/platform/        instalado uma vez: StorageClass, Argo Rollouts, RBAC do plugin, Application do Argo CD
-infra/                  Terraform: ECR, role do GitHub Actions (OIDC), add-ons EBS CSI e metrics-server
-.github/workflows/      pipeline de CI/CD
+deploy/values.yaml      values do chart go-app: variáveis de ambiente, smoke test
+deploy/manifests/       objetos fora do chart, aplicados antes dele: Postgres (StatefulSet + EBS gp3)
+infra/                  Terraform: módulo go-app (ECR, role do GitHub Actions, acesso ao cluster)
+.github/workflows/      pipeline montada com os workflows reutilizáveis do go-app-pipelines
 ```
 
 ## Rodar localmente
@@ -81,9 +83,11 @@ TEST_DATABASE_URL=postgres://postgres:dev@localhost:5432/shortener?sslmode=disab
 
 ## Instalação (uma vez)
 
-Pré-requisito: o cluster do projeto `kubernetesAwsTerraform` criado, com Karpenter, AWS Load
-Balancer Controller, Gateway API e Traefik já instalados. Também é preciso `kubectl` e `helm` com
-acesso ao cluster.
+Pré-requisitos:
+- O cluster do [kubernetes-aws-opentofu](https://github.com/lucas-siqueira-chagas/kubernetes-aws-opentofu), com Karpenter, AWS Load Balancer Controller,
+  Gateway API e Traefik instalados.
+- A instalação única do [go-app-pipelines](https://github.com/lucas-siqueira-chagas/go-app-pipelines) nesse cluster: provider OIDC, add-ons e Argo Rollouts.
+- `kubectl` com acesso ao cluster.
 
 **1. Infraestrutura AWS**
 
@@ -92,55 +96,32 @@ cd infra
 cp terraform.tfvars.example terraform.tfvars   # ajuste region e cluster_name
 terraform init
 terraform apply
+terraform output -raw deployer_rbac_manifest | kubectl apply -f -
 ```
 
-Isso cria o repositório ECR, a role que o GitHub Actions assume via OIDC e os add-ons
-`aws-ebs-csi-driver` e `metrics-server`. Se a conta já tiver o provider OIDC do GitHub, use
-`create_github_oidc_provider = false`.
+Isso cria o repositório ECR e a role que o GitHub Actions assume via OIDC, com acesso ao cluster.
+O último comando cria o namespace `shortener` e o RBAC dessa role.
 
-**2. Repositório no GitHub**
-
-Em *Settings > Secrets and variables > Actions > Variables*, crie `AWS_REGION` e `AWS_ROLE_ARN`
-com os valores da saída `github_actions_variables`. O job de release faz push na `main`. Se a
-branch tiver proteção, libere o `github-actions[bot]`.
-
-**3. Plataforma no cluster**
+**2. Senha do banco** (fica só no cluster, nunca no Git)
 
 ```sh
-kubectl apply -f deploy/platform/storageclass-gp3.yaml
-
-helm upgrade --install argo-rollouts argo-rollouts --repo https://argoproj.github.io/argo-helm \
-  --version 2.43.12 --namespace argo-rollouts --create-namespace \
-  --values deploy/platform/argo-rollouts-values.yaml --wait
-kubectl apply -f deploy/platform/gatewayapi-rbac.yaml
-
-helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm \
-  --version 10.20.4 --namespace argocd --create-namespace --wait
-```
-
-**4. Senha do banco** (fica só no cluster, nunca no Git)
-
-```sh
-kubectl create namespace shortener
 kubectl -n shortener create secret generic shortener-db \
   --from-literal=password="$(openssl rand -base64 24 | tr -d '/+=')"
 ```
 
-**5. Primeira imagem:** faça um push na `main` (ou rode a pipeline). Ela envia a imagem e grava
-a URL real do ECR em `deploy/k8s/kustomization.yaml`.
+**3. Repositório no GitHub**
 
-**6. Ligar o Argo CD ao repositório**
-
-```sh
-kubectl apply -f deploy/platform/argocd-application.yaml
-```
+Em *Settings > Secrets and variables > Actions > Variables*, crie `AWS_REGION`, `AWS_ROLE_ARN`,
+`ECR_REPOSITORY` e `CLUSTER_NAME` com os valores da saída `github_actions_variables`. O próximo
+push na `main`, ou uma execução manual da pipeline, publica a aplicação.
 
 A aplicação fica em `http://<DNS do ALB>/`. O DNS do ALB aparece em
 `kubectl -n traefik get ingress traefik`.
 
 ## Deploy canary no dia a dia
 
-Cada push na `main` que mude o código gera uma imagem nova e inicia um canary. Para acompanhar:
+Cada push na `main` que mude algo além da documentação gera uma imagem nova e inicia um canary.
+O log do job de deploy mostra o resultado. Para acompanhar ao vivo:
 
 ```sh
 kubectl argo rollouts get rollout shortener -n shortener --watch
@@ -162,22 +143,15 @@ kubectl argo rollouts promote shortener -n shortener   # pula a pausa atual
 kubectl argo rollouts abort shortener -n shortener     # volta todo o tráfego para a versão estável
 ```
 
-Para abrir a interface do Argo CD:
-
-```sh
-kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d
-kubectl -n argocd port-forward svc/argocd-server 8080:443   # https://localhost:8080, usuário admin
-```
-
 ## Cuidados
 
-- **Desligamento noturno:** com o [eksNodeScheduler](../eksNodeScheduler) ativo, a aplicação
-  fica fora do ar das 22h às 8h em dias úteis e no fim de semana. Os dados ficam no volume EBS do
-  Postgres e voltam com o cluster.
+- **Desligamento noturno:** com o [eks-node-scheduler](https://github.com/lucas-siqueira-chagas/eks-node-scheduler) ativo, a aplicação fica fora do ar
+  das 22h às 8h em dias úteis e no fim de semana. Os dados ficam no volume EBS do Postgres e
+  voltam com o cluster. Um deploy nesse horário esgota o tempo e é abortado.
 - **Postgres com uma réplica:** não há alta disponibilidade. Quando o node dele é drenado (pelo
   Karpenter ou no desligamento), o banco fica alguns segundos fora e a readiness da aplicação tira
   os pods do tráfego até ele voltar. Para produção, considere o RDS.
 - **Smoke test:** cada canary cria um link de teste para `https://example.com/smoke-test`.
 - **Sem HTTPS:** o ALB do projeto do cluster só escuta na porta 80.
-- **Senha do banco:** criada à mão no passo 4. Se o namespace for apagado, crie o Secret de novo
-  antes do Argo CD sincronizar.
+- **Senha do banco:** criada à mão no passo 2. Se o namespace for apagado, aplique de novo o
+  manifest de RBAC e recrie o Secret antes do próximo deploy.

@@ -1,0 +1,53 @@
+# EN-US: Values for the go-app chart of go-app-pipelines. Only what differs from the chart
+# defaults; the deploy workflow sets the image.
+# PT-BR: Values do chart go-app do go-app-pipelines. Só o que difere do padrão do chart; o
+# workflow de deploy define a imagem.
+
+# EN-US: Served at the root of the Gateway; more specific paths (/whoami, /traefik) keep priority.
+# PT-BR: Publicada na raiz do Gateway; caminhos mais específicos (/whoami, /traefik) têm prioridade.
+route:
+  pathPrefix: /
+
+# EN-US: pgx reads the standard libpq variables. The password comes from the shortener-db Secret,
+# created by hand so it never goes into Git.
+# PT-BR: O pgx lê as variáveis padrão do libpq. A senha vem do Secret shortener-db, criado à mão
+# para nunca ir para o Git.
+env:
+  - name: PGHOST
+    value: postgres
+  - name: PGPORT
+    value: "5432"
+  - name: PGUSER
+    value: shortener
+  - name: PGDATABASE
+    value: shortener
+  - name: PGSSLMODE
+    value: disable
+  - name: PGCONNECT_TIMEOUT
+    value: "5"
+  - name: PGPASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: shortener-db
+        key: password
+
+# EN-US: Smoke test against the canary only: readiness, create a link, follow the redirect and
+# check the click count. The test links stay in the database, pointing at example.com.
+# PT-BR: Smoke test só contra o canary: readiness, criar um link, seguir o redirecionamento e
+# conferir o contador de cliques. Os links de teste ficam no banco, apontando para example.com.
+smokeTest:
+  script: |
+    curl -fsS --retry 10 --retry-all-errors --retry-delay 3 "$CANARY_URL/readyz"
+    echo
+
+    body=$(curl -fsS -X POST "$CANARY_URL/api/links" \
+      -H 'Content-Type: application/json' \
+      -d '{"url":"https://example.com/smoke-test"}')
+    code=$(echo "$body" | sed -n 's/.*"code":"\([^"]*\)".*/\1/p')
+    test -n "$code" || { echo "no code in: $body"; exit 1; }
+
+    location=$(curl -fsS -o /dev/null -w '%{redirect_url}' "$CANARY_URL/r/$code")
+    test "$location" = "https://example.com/smoke-test" || { echo "bad redirect: $location"; exit 1; }
+    curl -fsS "$CANARY_URL/api/links/$code" | grep -q '"clicks":1' || { echo "click not counted"; exit 1; }
+
+    echo "smoke test ok (code $code)"

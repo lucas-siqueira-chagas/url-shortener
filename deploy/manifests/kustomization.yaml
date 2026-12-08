@@ -1,0 +1,11 @@
+# EN-US: App objects outside the go-app chart, applied by the deploy workflow before the chart
+# (manifests-path). Here, only the Postgres database.
+# PT-BR: Objetos da aplicação fora do chart go-app, aplicados pelo workflow de deploy antes do
+# chart (manifests-path). Aqui, só o banco Postgres.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - postgres.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: url-shortener
