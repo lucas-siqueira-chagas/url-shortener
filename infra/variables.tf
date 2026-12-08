@@ -18,6 +18,22 @@ variable "github_repository" {
   default     = "lucas-siqueira-chagas/url-shortener"
 }
 
+# EN-US: This repository uses immutable OIDC subjects, which carry the numeric owner and
+# repository IDs (gh api repos/lucas-siqueira-chagas/url-shortener -q '.owner.id, .id').
+# PT-BR: Este repositório usa subject OIDC imutável, que traz os IDs numéricos do dono e do
+# repositório (gh api repos/lucas-siqueira-chagas/url-shortener -q '.owner.id, .id').
+variable "github_owner_id" {
+  description = "ID numérico do dono do repositório GitHub."
+  type        = number
+  default     = 167838009
+}
+
+variable "github_repository_id" {
+  description = "ID numérico do repositório GitHub."
+  type        = number
+  default     = 1487888860
+}
+
 variable "github_branch" {
   description = "Branch do GitHub autorizada a enviar imagens e fazer deploy."
   type        = string

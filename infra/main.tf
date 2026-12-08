@@ -5,13 +5,15 @@
 # GitHub Actions (OIDC, só a branch main) e acesso ao namespace shortener no cluster. Aplique
 # antes o infra/platform do go-app-pipelines (provider OIDC e add-ons).
 module "app" {
-  source = "git::https://github.com/lucas-siqueira-chagas/go-app-pipelines.git//infra/modules/go-app?ref=v1"
+  source = "git::https://github.com/lucas-siqueira-chagas/go-app-pipelines.git//infra/modules/go-app?ref=v1.1.0"
 
-  name                = "shortener"
-  ecr_repository_name = var.ecr_repository_name
-  ecr_keep_images     = var.ecr_keep_images
-  cluster_name        = var.cluster_name
-  github_repository   = var.github_repository
-  github_branch       = var.github_branch
-  tags                = merge(var.tags, { Project = "url-shortener" })
+  name                 = "shortener"
+  ecr_repository_name  = var.ecr_repository_name
+  ecr_keep_images      = var.ecr_keep_images
+  cluster_name         = var.cluster_name
+  github_repository    = var.github_repository
+  github_owner_id      = var.github_owner_id
+  github_repository_id = var.github_repository_id
+  github_branch        = var.github_branch
+  tags                 = merge(var.tags, { Project = "url-shortener" })
 }
