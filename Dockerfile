@@ -15,10 +15,12 @@ ARG TARGETARCH=amd64
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/shortener ./cmd/shortener
 
-# EN-US: Runtime stage: distroless, no shell, non-root user.
-# PT-BR: Etapa final: distroless, sem shell, com usuário não-root.
+# EN-US: Runtime stage: distroless, no shell, non-root user. The user is numeric (65532 is
+# "nonroot" in distroless) so Kubernetes can check runAsNonRoot.
+# PT-BR: Etapa final: distroless, sem shell, com usuário não-root. O usuário é numérico (65532
+# é o "nonroot" do distroless) para o Kubernetes conseguir verificar o runAsNonRoot.
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/shortener /shortener
-USER nonroot:nonroot
+USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/shortener"]
